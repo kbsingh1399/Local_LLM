@@ -78,24 +78,24 @@ echo [4/5] engine + dispatch
 %CC% %CFLAGS% /c infer_engine.c /Fo%BUILD%\infer_engine.obj || goto :fail
 
 echo [5/5] linking infer_engine.exe
-%CC% %CFLAGS% main.c %BUILD%\infer_engine.obj %BUILD%\kernels.obj ^
-     %BUILD%\kernels_generic.obj %BUILD%\kernels_avx2.obj %BUILD%\kernels_avx512.obj ^
-     /Fe:infer_engine.exe /Fo%BUILD%\ %LDFLAGS% || goto :fail
+%CC% %CFLAGS% /c main.c /Fo%BUILD%\main.obj || goto :fail
+link.exe /OUT:infer_engine.exe /NOLOGO %BUILD%\main.obj %BUILD%\infer_engine.obj %BUILD%\kernels.obj ^
+     %BUILD%\kernels_generic.obj %BUILD%\kernels_avx2.obj %BUILD%\kernels_avx512.obj %LDFLAGS% || goto :fail
 
 echo.
-echo   OK  ->  infer_engine.exe
+echo   OK  : infer_engine.exe
 for %%A in (infer_engine.exe) do echo   size: %%~zA bytes
 echo.
 
 REM ------------------------------------------------------------------- tests
 if /i "%MODE%"=="test" (
     echo [*] building the validation suite...
-    %CC% %CFLAGS% tests\test_kernels.c %BUILD%\kernels.obj %BUILD%\kernels_generic.obj ^
-         %BUILD%\kernels_avx2.obj %BUILD%\kernels_avx512.obj ^
-         /Fe:%BUILD%\test_kernels.exe /Fo%BUILD%\ %LDFLAGS% || goto :fail
-    %CC% %CFLAGS% tests\test_forward.c %BUILD%\infer_engine.obj %BUILD%\kernels.obj ^
-         %BUILD%\kernels_generic.obj %BUILD%\kernels_avx2.obj %BUILD%\kernels_avx512.obj ^
-         /Fe:%BUILD%\test_forward.exe /Fo%BUILD%\ %LDFLAGS% || goto :fail
+    %CC% %CFLAGS% /c tests\test_kernels.c /Fo%BUILD%\test_kernels.obj || goto :fail
+    link.exe /OUT:%BUILD%\test_kernels.exe /NOLOGO %BUILD%\test_kernels.obj %BUILD%\kernels.obj ^
+         %BUILD%\kernels_generic.obj %BUILD%\kernels_avx2.obj %BUILD%\kernels_avx512.obj %LDFLAGS% || goto :fail
+    %CC% %CFLAGS% /c tests\test_forward.c /Fo%BUILD%\test_forward.obj || goto :fail
+    link.exe /OUT:%BUILD%\test_forward.exe /NOLOGO %BUILD%\test_forward.obj %BUILD%\infer_engine.obj %BUILD%\kernels.obj ^
+         %BUILD%\kernels_generic.obj %BUILD%\kernels_avx2.obj %BUILD%\kernels_avx512.obj %LDFLAGS% || goto :fail
     echo.
     echo === 1/2 kernel golden vectors ===
     %BUILD%\test_kernels.exe tests\kernel_vectors.bin || goto :fail

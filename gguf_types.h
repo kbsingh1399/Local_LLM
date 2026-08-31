@@ -124,7 +124,9 @@ static const int8_t kvalues_iq4nl[16] = {
 
 static inline float fp16_to_fp32(ggml_fp16_t h) {
 #if defined(__F16C__) || (defined(_MSC_VER) && defined(__AVX2__))
-    return _cvtsh_ss(h);
+    __m128i val = _mm_cvtsi32_si128((int)(uint16_t)h);
+    __m128 res = _mm_cvtph_ps(val);
+    return _mm_cvtss_f32(res);
 #elif defined(__ARM_NEON) && defined(__aarch64__) && !defined(_MSC_VER)
     __fp16 t; memcpy(&t, &h, sizeof(t)); return (float)t;
 #else
@@ -154,7 +156,9 @@ static inline float fp16_to_fp32(ggml_fp16_t h) {
 
 static inline ggml_fp16_t fp32_to_fp16(float f) {
 #if defined(__F16C__) || (defined(_MSC_VER) && defined(__AVX2__))
-    return (ggml_fp16_t)_cvtss_sh(f, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m128 val = _mm_set_ss(f);
+    __m128i res = _mm_cvtps_ph(val, 0);
+    return (ggml_fp16_t)(uint16_t)_mm_cvtsi128_si32(res);
 #elif defined(__ARM_NEON) && defined(__aarch64__) && !defined(_MSC_VER)
     __fp16 t = (__fp16)f; ggml_fp16_t h; memcpy(&h, &t, sizeof(h)); return h;
 #else

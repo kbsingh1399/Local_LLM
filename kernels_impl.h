@@ -1050,8 +1050,7 @@ static void KN(cvt_f32_to_f16)(void* LLM_RESTRICT vdst, const float* LLM_RESTRIC
     int i = 0;
     for (; i + 8 <= n; i += 8)
         _mm_storeu_si128((__m128i*)(dst + i),
-                         _mm256_cvtps_ph(_mm256_loadu_ps(src + i),
-                                         _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+                         _mm256_cvtps_ph(_mm256_loadu_ps(src + i), 0));
     for (; i < n; i++) dst[i] = fp32_to_fp16(src[i]);
 #else
     for (int i = 0; i < n; i++) dst[i] = fp32_to_fp16(src[i]);
