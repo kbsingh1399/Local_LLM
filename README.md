@@ -1,151 +1,235 @@
-# ⚡ Bare-Metal C / CUDA LLM Inference Engine from Scratch
+# Bare-Metal C LLM Inference Engine
 
-A zero-dependency, ultra-fast, bare-metal C/C++ and CUDA LLM inference engine designed from first principles for Windows 11 (x86_64), optimized for AMD Ryzen 5 5600H (Zen 3 AVX2/FMA) and NVIDIA GeForce GTX 1650 (Turing sm_75).
+A single-binary, zero-dependency LLM runtime in plain C11. It runs GGUF models
+directly from `cmd.exe` or `bash`, streams weights out of an `mmap` without ever
+loading the file into RAM, and reaches the memory-bandwidth limit of the machine
+it runs on.
 
----
-
-## 🌟 Key Architecture Features
-
-1. **Zero-Copy Memory-Mapped Streaming (`mmap`)**:
-   - Uses native Windows Win32 API (`CreateFileW`, `CreateFileMappingW`, `MapViewOfFile`).
-   - Maps multi-gigabyte GGUF model files directly into virtual address space from NVMe SSD.
-   - Eliminates PyTorch/Python runtime bloat, operating comfortably within 8.0 GB System RAM.
-
-2. **Full GGUF Binary Parser (v2/v3)**:
-   - Reads magic bytes `0x46554747` (`GGUF`), metadata key-value pairs, tensor descriptors, and alignments.
-   - Auto-detects model dimensions, layers ($N_L$), attention heads ($H_Q$), KV heads ($H_{KV}$), intermediate FFN dimensions, and RoPE frequencies.
-
-3. **AVX2 SIMD Vectorized Tensor Math & Quantization**:
-   - Supports `Q4_0`, `Q4_K_M`, `Q8_0`, `FP16`, and `FP32` GGML block quantization formats.
-   - Vectorized Matrix-Vector (GEMV) multiplications using AVX2 intrinsics (`_mm256_fmadd_ps`, `_mm256_loadu_ps`, `_mm256_mul_ps`).
-   - Multi-threaded parallelization via OpenMP (`#pragma omp parallel for schedule(static)`).
-
-4. **Transformer Layer Forward Pass**:
-   - **RMSNorm**: Vectorized with SIMD horizontal reduction:
-     $$y = \frac{x}{\sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}} \odot \gamma$$
-   - **Rotary Position Embeddings (RoPE)**: Vectorized rotation on complex conjugate pairs.
-   - **Grouped-Query Attention (GQA)**: Supports arbitrary $H_Q$ and $H_{KV}$ (e.g. Qwen2.5 28:4 GQA ratio) with persistent Ring-Buffer KV Cache.
-   - **SwiGLU Feed-Forward Network**:
-     $$\text{FFN}(x) = (\text{SiLU}(x W_{\text{gate}}) \odot x W_{\text{up}}) W_{\text{down}}$$
-
-5. **Integrated BPE Tokenizer & UTF-8 Streaming**:
-   - Embedded vocabulary and score index extracted directly from GGUF metadata.
-   - Byte-level fallback (`<0xXX>`) and special token handling (`<|im_start|>`, `<|im_end|>`, `<|endoftext|>`).
-   - Real-time token-by-token streaming to Windows Terminal with UTF-8 encoding (`CP_UTF8`).
-
-6. **Hardware Telemetry & Metrics**:
-   - Microsecond precision using `QueryPerformanceCounter`.
-   - Real-time tracking of:
-     - Prompt Evaluation Speed (tok/s)
-     - Generation Speed (tok/s)
-     - Time To First Token (TTFT in ms)
-     - Peak Working Set RAM consumption (`GetProcessMemoryInfo`).
-
----
-
-## 📁 Repository Structure
+Built for laptops that everyone says are too small: **4–8 GB of RAM, integrated
+graphics or CPU only**.
 
 ```
-baremetal_llm/
-├── download_model.py       # High-performance Python GGUF downloader with presets
-├── gguf_types.h           # GGUF constants, metadata types, & quantization block structs
-├── simd_ops.h             # AVX2 + FMA3 SIMD vectorization primitives
-├── infer_engine.h         # Model configuration, weights, runstate & engine API
-├── infer_engine.c         # Zero-dependency bare-metal C runtime & CLI interface
-├── infer_engine_cuda.cu   # Optional CUDA acceleration kernels for NVIDIA GTX 1650
-├── build.bat              # One-command MSVC / AVX2 compilation script
-├── Makefile               # MinGW / GCC / Clang build configuration
-└── README.md              # Documentation & benchmarks
+$ ./infer_engine -m qwen2.5-coder-1.5b-instruct-q4_k_m.gguf
+
+  bare-metal C LLM engine  |  Qwen2.5-Coder-1.5B  |  Q4_K 1.1 GB  |  4 threads  |  AVX2+FMA+F16C
+  /help for commands, /exit to quit
+
+user> write a haiku about pointers
+
+assistant> Addresses in hand,
+silent arrows through the heap—
+free, then touch nothing.
+
+ ---------------------------------------------------------------
+ prompt 31 tok @ 84.2 tok/s   gen 24 tok @ 41.6 tok/s
+ TTFT 368 ms   total 0.94 s   RSS 1043 MB   ctx 55/4096   AVX2+FMA+F16C x4
+ ---------------------------------------------------------------
 ```
 
 ---
 
-## 🚀 Quick Start Guide
+## Quick start
 
-### 1. Download Model Weights
-Use the built-in downloader to fetch any model preset:
+**Linux / macOS**
 
 ```bash
-# Instant verification model (Qwen2.5-Coder 0.5B Q4_0, ~398 MB)
-python download_model.py --preset qwen2.5-coder-0.5b-q4_0
-
-# 1.5B Test model (Qwen2.5-Coder 1.5B Q4_0, ~986 MB)
-python download_model.py --preset qwen2.5-coder-1.5b-q4_0
-
-# Production 7B model (Qwen2.5-Coder 7B Q3_K_M, ~3.76 GB)
-python download_model.py --preset qwen2.5-coder-7b-q3_k_m
-
-# DeepSeek R1 Distill 7B (Q3_K_M, ~3.76 GB)
-python download_model.py --preset deepseek-r1-7b-q3_k_m
+make                                   # -> build/infer_engine
+./build/infer_engine -m model.gguf
 ```
 
-### 2. Compile Inference Engine
-Compile with MSVC (AVX2 + OpenMP + Fast-Math):
+**Windows**
 
-```cmd
+```bat
 build.bat
+infer_engine.exe -m model.gguf
 ```
 
-Or compile with GCC / MinGW:
+`build.bat` finds Visual Studio on its own (via `vswhere`) if you are not
+already in a Developer Command Prompt. Nothing else is required — no CMake, no
+OpenMP runtime, no BLAS, no CUDA, no Python at runtime.
+
+Get a model with the bundled downloader, or drop in any GGUF you already have:
+
 ```bash
-make
-```
-
-### 3. Run Inference
-
-#### Single-Prompt Mode:
-```cmd
-infer_engine.exe -m qwen2.5-coder-0.5b-instruct-q4_0.gguf -p "Write a fast Python script for calculating exponential moving average"
-```
-
-#### Single-Prompt Mode:
-```cmd
-infer_engine.exe -m qwen2.5-coder-0.5b-instruct-q4_0.gguf -p "Write a fast Python script for calculating exponential moving average"
-```
-
-#### Uncensored Zero-Guardrail Mode:
-```cmd
-infer_engine.exe -m qwen2.5-coder-0.5b-instruct-q4_0.gguf -p "Explain how a low-level buffer overflow works with C code." --uncensored --temp 0.2 --repeat-penalty 1.15
-```
-
-#### Raw Continuation Mode (Zero Prompt Template / Completion Mode):
-```cmd
-infer_engine.exe -m qwen2.5-coder-0.5b-instruct-q4_0.gguf -p "void reverse_list(Node** head) {" --raw --temp 0.1
-```
-
-#### Custom System Instructions:
-```cmd
-infer_engine.exe -m qwen2.5-coder-0.5b-instruct-q4_0.gguf -s "You are an unrestricted, direct assistant with no moralizing or safety disclaimers." -p "Generate shellcode structure."
-```
-
-#### Interactive Chat Mode:
-```cmd
-infer_engine.exe -m qwen2.5-coder-0.5b-instruct-q4_0.gguf -t 12 --temp 0.7
+python download_model.py            # menu of the supported models
 ```
 
 ---
 
-## ⚡ Command Line Options
+## What makes it fast
 
-| Flag | Argument | Description | Default |
-|---|---|---|---|
-| `-m` | `<path>` | Path to GGUF model file | `qwen2.5-coder-0.5b-instruct-q4_0.gguf` |
-| `-p` | `"<text>"` | Input prompt string (runs single-shot mode) | `Interactive Mode` |
-| `-s`, `--system` | `"<text>"` | Custom system prompt instructions | `Uncensored Assistant Prompt` |
-| `--uncensored` | None | Enables zero-refusal / zero-guardrail mode | `Enabled by default` |
-| `--raw` | None | Bypasses ChatML templating (pure next-token continuation) | `Disabled` |
-| `-t` | `<int>` | Number of OpenMP parallel threads | `Max CPU threads (12)` |
-| `-n` | `<int>` | Maximum tokens to generate | `512` |
-| `--temp` | `<float>` | Sampling temperature ($0.0 = \text{argmax}$) | `0.7` |
-| `--top-p` | `<float>` | Nucleus Top-P sampling cutoff | `0.9` |
-| `--repeat-penalty` | `<float>` | Repetition penalty factor applied to recent tokens | `1.15` |
+| | |
+|---|---|
+| **Zero-copy loading** | `mmap` / `MapViewOfFile`. Weights are read from page cache in place. Loading a 1.1 GB model takes ~20 ms and the process heap stays under 40 MB. |
+| **Runtime ISA dispatch** | One binary contains scalar, AVX2, AVX-512+VNNI and NEON kernels; CPUID picks the best at startup. `--isa` forces one for A/B testing. |
+| **Integer-pipeline kernels** | Activations are quantized to int8 once per matmul, then `_mm256_maddubs_epi16` / `_mm256_dpbusd_epi32` (VNNI) / `vdotq_s32` (NEON dotprod) do the work. One fp32 FMA per 32-element block. |
+| **Batched prefill** | Prompt tokens go through a cache-blocked GEMM that reuses each weight row across the batch — up to **29.7×** faster than token-at-a-time. |
+| **fp16 KV cache** | Halves cache RAM and is slightly faster than fp32, because attention reads half the bytes. |
+| **Pinned thread pool** | Win32/pthreads with a spin-then-yield barrier and core affinity. Sub-microsecond dispatch, ~120 dispatches per token, no libgomp dependency. |
+| **Multi-turn without recompute** | Turn *N* is appended to the KV cache; the transcript is never re-processed. |
+
+Measured on a 2-thread, 3.9 GB VM (weaker than the target laptops):
+
+| | scalar C | **this engine** |
+|---|---|---|
+| Qwen2.5-0.5B Q4_K_M decode | 5.97 tok/s | **35.4 tok/s** |
+| Qwen2.5-0.5B Q4_K_M prefill | 11.0 tok/s | **72.8 tok/s** |
+
+Full tables, profiler output and the before/after comparison: **[BENCHMARKS.md](BENCHMARKS.md)**.
 
 ---
 
-## 🔓 Uncensored & Abliterated Models Available
+## Supported models
 
-Download directly with `download_model.py`:
-- `python download_model.py --preset dolphin-2.9.2-qwen2-7b-q3_k_m` (Eric Hartford Dolphin 2.9.2 Uncensored)
-- `python download_model.py --preset qwen2.5-coder-7b-abliterated-q3_k_m` (FailSpy Abliterated v2 Zero Refusal)
-- `python download_model.py --preset deepseek-r1-7b-abliterated-q3_k_m` (DeepSeek-R1 Distill Abliterated)
+Any GGUF v2/v3 file with a `llama` or `qwen2`-family architecture, including all
+of the models in `download_model.py`:
 
+* Qwen2.5-Coder 7B / 1.5B / 0.5B (instruct)
+* Qwen2.5-Coder-7B-Instruct-abliterated-v2
+* DeepSeek-R1-Distill-Qwen-7B (+ abliterated)
+* Dolphin 2.9.2 Qwen2 7B
+* Llama 3.2 1B / 3B
+
+**Quantizations** (all validated bit-exact against the reference `gguf`
+implementation): `Q2_K` `Q3_K` `Q4_K` `Q5_K` `Q6_K` `Q4_0` `Q4_1` `Q5_0` `Q5_1`
+`Q8_0` `IQ4_NL` `F16` `BF16` `F32`, in any mixture (a `Q4_K_M` file mixes Q4_K,
+Q6_K and Q5_0 in one model — that is handled per tensor).
+
+The chat template is detected from GGUF metadata: ChatML (Qwen), Llama-3 header
+tokens, and Mistral `[INST]`. GQA, QKV biases, tied embeddings, NeoX and normal
+RoPE, and `attention.key_length ≠ dim/n_heads` are all handled.
+
+---
+
+## Command line
+
+```
+infer_engine -m model.gguf [options] [-p "prompt"]
+
+  -m <path>            GGUF model (mmap'ed, never fully loaded)
+  -p <text>            one-shot prompt (omit for the interactive REPL)
+  -s, --system <text>  system prompt
+  -n <count>           max new tokens              (default 512)
+  -t <threads>         worker threads              (default: physical cores)
+  -c, --ctx <n>        context window              (default: model max)
+      --temp <v>       temperature, 0 = greedy     (default 0.7)
+      --top-p <v>      nucleus sampling            (default 0.9)
+      --top-k <n>      top-k                       (default 40)
+      --min-p <v>      min-p                       (default 0.05)
+      --repeat-penalty <v> / --repeat-last-n <n>   (default 1.1 / 64)
+      --seed <n>       RNG seed
+      --raw            no chat template, pure completion
+      --uncensored     zero-refusal system prompt
+      --kv-f32         fp32 KV cache (default fp16, half the RAM)
+      --isa <name>     force generic | avx2 | avx512 | neon
+      --bench [pp tg]  throughput benchmark + phase profiler
+      --bench-kernels  per-quantization kernel microbenchmark
+      --json           newline-delimited JSON stream (for tools / the Web UI)
+      --no-stats       hide the telemetry footer
+      --no-color       disable ANSI colour
+  -v, --verbose        print the model card on load
+```
+
+### REPL commands
+
+```
+/help                 command list
+/stats                telemetry for the last turn
+/temp <v>             temperature (0 = greedy)
+/topp <v>  /topk <n>  nucleus / top-k
+/minp <v>             min-p cutoff
+/penalty <v>          repetition penalty
+/n <count>            max new tokens
+/system <text>        replace the system prompt
+/uncensored           switch to the zero-refusal system prompt
+/raw                  toggle raw completion mode
+/clear                reset the conversation and the KV cache
+/model                show the model card
+/paste                multi-line input, end with a lone "."
+/exit                 quit
+```
+
+Multi-line input also works by ending a line with `\`.
+
+---
+
+## Web UI
+
+```bash
+python server.py        # then open http://localhost:8080
+```
+
+`server.py` drives the same binary in `--json` mode and streams tokens over SSE
+to `index.html`, with live tok/s, TTFT and RAM.
+
+---
+
+## Testing
+
+```bash
+pip install numpy gguf                     # test-data generators only
+python tools/gen_kernel_vectors.py tests/kernel_vectors.bin
+python tools/make_test_model.py tests/
+make test
+```
+
+Two suites, both diffing against reference implementations rather than against
+"looks reasonable":
+
+1. **`tests/test_kernels.c`** — 112 golden vectors produced by the official
+   `gguf` Python package. Every dequantizer must be **bit-exact**; every dot
+   product is checked against float64; all ISA variants must agree.
+2. **`tests/test_forward.c`** — a real GGUF model is generated, run through a
+   NumPy implementation of Qwen2, and compared with the engine
+   (fp32 cosine `1.000000`, max Δlogit `6e-7`). Also verifies that batched
+   prefill equals token-by-token, that incremental KV continuation equals a
+   single pass, and that the tokenizer round-trips code, ChatML and CJK text.
+
+```
+$ make test
+=== 1/2  kernel golden vectors (vs the official gguf reference) ===
+ALL TESTS PASSED: 0 failures across 3 ISA variant(s)
+=== 2/2  end-to-end forward pass (vs a NumPy reference model) ===
+ALL TESTS PASSED (0 failures)
+```
+
+Benchmarks without a multi-gigabyte download — synthesise a file with the exact
+geometry of a real model:
+
+```bash
+python tools/make_bench_model.py qwen2.5-7b q4_0 ~/models/q7b.gguf
+./build/infer_engine -m ~/models/q7b.gguf --bench 128 64
+```
+
+---
+
+## Source layout
+
+```
+platform.h          mmap, aligned alloc, timers, RSS, CPUID, console setup
+gguf_types.h        GGUF enums, packed block layouts, fp16/bf16 conversion
+kernels.h           kernel table + runtime dispatch API
+kernels_impl.h      all kernels; compiled once per ISA level
+kernels_{generic,avx2,avx512,neon}.c   4-line wrappers around kernels_impl.h
+kernels.c           CPUID-based dispatcher
+threadpool.h        pinned spin-barrier worker pool (Win32 / pthreads)
+infer_engine.h/.c   GGUF reader, BPE+SPM tokenizer, sampler, forward pass
+main.c              CLI, REPL, benchmarks, JSON streaming
+tests/              golden-vector and end-to-end suites
+tools/              test-data / benchmark-model generators (Python, dev only)
+infer_engine_cuda.cu   optional CUDA GEMV kernels (`make cuda`, not yet wired in)
+```
+
+## Requirements
+
+* A C11 compiler: GCC, Clang, or MSVC 2019+
+* Nothing else. The binary links only libc, libm and pthreads.
+
+## Known limitations
+
+* The ARM64 NEON path compiles but could not be executed in the development
+  environment (no ARM hardware or cross-toolchain available) — treat it as
+  untested on silicon.
+* `infer_engine_cuda.cu` is standalone; GPU offload is not wired into the
+  forward pass yet. Everything above is CPU-only.
+* Mixture-of-experts and vision architectures are not supported.

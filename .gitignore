@@ -1,10 +1,15 @@
 # Model weights (large binaries)
 *.gguf
-*.bin
 *.pt
 *.safetensors
+models/
 
-# Binaries and compiled objects
+# Generated test data (regenerate: python tools/make_test_model.py tests/)
+tests/ref_logits.bin
+!tests/kernel_vectors.bin
+
+# Build output
+build/
 *.exe
 *.obj
 *.o
@@ -13,11 +18,14 @@
 *.dll
 *.so
 *.dylib
+*.pdb
+*.ilk
 
 # Python artifacts
 __pycache__/
 *.pyc
 *.pyo
+.venv/
 
 # Logs and scratch
 *.log

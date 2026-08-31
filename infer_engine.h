@@ -1,165 +1,203 @@
+// ============================================================================
+//  infer_engine.h - Public API of the bare-metal transformer runtime.
+//
+//  Portable: Windows / Linux / macOS, x86-64 (AVX2/AVX-512) and ARM64 (NEON).
+//  Zero-copy: every weight tensor is read straight out of the mmap'ed GGUF.
+// ============================================================================
 #ifndef INFER_ENGINE_H
 #define INFER_ENGINE_H
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <time.h>
-#include <windows.h>
-#include <psapi.h>
-
+#include "platform.h"
 #include "gguf_types.h"
-#include "simd_ops.h"
+#include "kernels.h"
+#include "threadpool.h"
 
-#define MAX_GGUF_NAME_LEN 256
-#define MAX_TENSORS 4096
-#define MAX_KV_PAIRS 1024
+#define MAX_NAME_LEN   192
+#define MAX_TENSORS    8192
+#define MAX_KV_PAIRS   2048
+#define TENSOR_HASH    16384
+#define TOKEN_HASH     (1 << 19)
+#define MERGE_HASH     (1 << 19)
+#define MAX_PREFILL_BATCH 64
 
-// Tensor descriptor
+// ---------------------------------------------------------------------------
+// GGUF plumbing
+// ---------------------------------------------------------------------------
+typedef struct { const char* p; uint32_t n; } gstr;   // slice into the mmap
+
 typedef struct {
-    char name[MAX_GGUF_NAME_LEN];
-    uint32_t n_dims;
-    uint64_t ne[4];          // dimensions (ne[0] = cols, ne[1] = rows, ...)
+    gstr           key;
+    enum gguf_type type;
+    enum gguf_type arr_type;   // valid when type == ARRAY
+    uint64_t       arr_len;
+    const uint8_t* val;        // pointer to the raw value inside the mmap
+} GGUFKV;
+
+typedef struct {
+    char           name[MAX_NAME_LEN];
+    uint32_t       n_dims;
+    uint64_t       ne[4];
     enum ggml_type type;
-    uint64_t offset;         // byte offset in file data section
-    void* data;              // direct pointer in mapped memory
+    uint64_t       offset;
+    const void*    data;       // direct pointer into the mapped file
+    size_t         nbytes;
+    int            hnext;      // hash chain
 } GGUFTensor;
 
-// Model Hyperparameters
+// ---------------------------------------------------------------------------
+// Model configuration
+// ---------------------------------------------------------------------------
+typedef enum { ROPE_NORM = 0, ROPE_NEOX = 1 } rope_type_t;
+
 typedef struct {
-    int dim;                 // hidden_dim / embedding_length
-    int hidden_dim;          // intermediate_dim (FFN hidden)
-    int n_layers;            // num transformer layers
-    int n_heads;             // num query attention heads
-    int n_kv_heads;          // num key/value attention heads
-    int vocab_size;          // vocabulary size
-    int seq_len;             // max sequence length / context window
-    int head_dim;            // head dimension = dim / n_heads
-    float norm_eps;          // RMSNorm epsilon
-    float rope_freq_base;    // RoPE base frequency (e.g. 1000000.0)
-    int rope_dimension_count;// RoPE dimension count (usually head_dim)
+    char  arch[64];
+    char  name[128];
+    int   dim, hidden_dim, n_layers, n_heads, n_kv_heads, head_dim;
+    int   vocab_size, seq_len, train_ctx;
+    float norm_eps, rope_freq_base, rope_freq_scale;
+    int   rope_dims;
+    rope_type_t rope_type;
+    bool  use_qkv_bias;
+    float logit_scale;          // gemma-style, 1.0 for llama/qwen
 } Config;
 
-// Per-layer weights
 typedef struct {
-    GGUFTensor* attn_norm;   // [dim]
-    GGUFTensor* wq;          // [dim, n_heads * head_dim]
-    GGUFTensor* wk;          // [dim, n_kv_heads * head_dim]
-    GGUFTensor* wv;          // [dim, n_kv_heads * head_dim]
-    GGUFTensor* wo;          // [n_heads * head_dim, dim]
-    GGUFTensor* bq;          // [n_heads * head_dim] (optional bias)
-    GGUFTensor* bk;          // [n_kv_heads * head_dim] (optional bias)
-    GGUFTensor* bv;          // [n_kv_heads * head_dim] (optional bias)
-    GGUFTensor* ffn_norm;   // [dim]
-    GGUFTensor* w_gate;      // [dim, hidden_dim]
-    GGUFTensor* w_up;        // [dim, hidden_dim]
-    GGUFTensor* w_down;      // [hidden_dim, dim]
+    const GGUFTensor *attn_norm, *wq, *wk, *wv, *wo, *bq, *bk, *bv;
+    const GGUFTensor *ffn_norm, *w_gate, *w_up, *w_down;
 } LayerWeights;
 
-// Model Weights
 typedef struct {
-    GGUFTensor* token_embd;  // [dim, vocab_size]
-    LayerWeights* layers;    // [n_layers]
-    GGUFTensor* output_norm; // [dim]
-    GGUFTensor* output;      // [dim, vocab_size] (optional, falls back to token_embd)
+    const GGUFTensor* token_embd;
+    const GGUFTensor* output_norm;
+    const GGUFTensor* output;
+    LayerWeights*     layers;
 } TransformerWeights;
 
-// Execution State & Activation Buffers
+// ---------------------------------------------------------------------------
+// Run state
+// ---------------------------------------------------------------------------
 typedef struct {
-    float* x;                // [dim]
-    float* xb;               // [dim]
-    float* xb2;              // [dim]
-    float* hb;               // [hidden_dim]
-    float* hb2;              // [hidden_dim]
-    float* q;                // [n_heads * head_dim]
-    float* k;                // [n_kv_heads * head_dim]
-    float* v;                // [n_kv_heads * head_dim]
-    float* att;              // [n_heads * seq_len]
-    float* logits;           // [vocab_size]
-    // KV Cache
-    float* key_cache;        // [n_layers, seq_len, n_kv_heads * head_dim]
-    float* value_cache;      // [n_layers, seq_len, n_kv_heads * head_dim]
+    float *x, *xb, *xb2;        // [B][dim]
+    float *hb, *hb2;            // [B][hidden]
+    float *q;                   // [B][n_heads*head_dim]
+    float *k, *v;               // [B][kv_dim]
+    float *att;                 // [n_heads][seq_len]
+    float *logits;              // [vocab]
+    void  *actq;                // quantized activations, [B] rows
+    void  *actq_h;              // quantized activations for hidden_dim rows
+    void  *key_cache, *value_cache;
+    size_t act_row_bytes, act_row_bytes_h;
+    bool   kv_f16;
+    size_t kv_elt;              // 2 (f16) or 4 (f32)
+    float *rope_cos, *rope_sin; // [seq_len][rope_dims/2] precomputed
+    int    batch;               // allocated batch capacity
 } RunState;
 
-// Token Hash Node for O(1) BPE lookups
-typedef struct TokenNode {
-    const char* str;
-    int str_len;
-    int id;
-    struct TokenNode* next;
-} TokenNode;
+// ---------------------------------------------------------------------------
+// Tokenizer (GPT-2 byte-level BPE or SentencePiece unigram)
+// ---------------------------------------------------------------------------
+typedef enum { TOK_BPE = 0, TOK_SPM = 1 } tok_kind_t;
 
-#define TOKEN_HASH_SIZE 262144
+typedef struct { gstr s; int id; int next; } TokEntry;
+typedef struct { gstr a, b; int rank; int next; } MergeEntry;
 
-// BPE Tokenizer
 typedef struct {
-    char** vocab;            // token strings
-    float* vocab_scores;     // token merge scores
-    int vocab_size;
-    int max_token_length;
-    int bos_token_id;
-    int eos_token_id;
-    int pad_token_id;
-    TokenNode** hash_table;  // [TOKEN_HASH_SIZE]
-    TokenNode* node_pool;    // [vocab_size]
+    tok_kind_t kind;
+    int      n_vocab;
+    gstr*    vocab;              // zero-copy slices into the mmap
+    float*   scores;             // SPM only
+    int32_t* types;              // GGUF token types (1 normal .. 4 user defined)
+    int*     tok_hash;           // open hashing over vocab strings
+    TokEntry* tok_pool;
+    int      n_merges;
+    MergeEntry* merges;
+    int*     merge_hash;
+    int      bos_id, eos_id, eot_id, pad_id, unk_id;
+    bool     add_bos, add_eos;
+    // byte-level codec
+    int      byte_to_tok[256];
 } Tokenizer;
 
+// ---------------------------------------------------------------------------
 // Sampler
+// ---------------------------------------------------------------------------
 typedef struct {
-    int vocab_size;
-    float temperature;
-    float top_p;
-    float repeat_penalty;
-    int repeat_last_n;
-    uint64_t rng_state;
+    float temperature, top_p, min_p, repeat_penalty, presence_penalty;
+    int   top_k, repeat_last_n;
+    uint64_t rng;
 } Sampler;
 
-// Performance Telemetry
+// ---------------------------------------------------------------------------
+// Telemetry
+// ---------------------------------------------------------------------------
 typedef struct {
-    LARGE_INTEGER freq;
-    LARGE_INTEGER t_start;
-    LARGE_INTEGER t_first_token;
-    LARGE_INTEGER t_end;
-    int prompt_tokens;
-    int generated_tokens;
-    double ttft_ms;
-    double prompt_eval_tps;
-    double generation_tps;
-    size_t peak_ram_bytes;
+    double t_start, t_prompt_done, t_first_tok, t_end;
+    int    n_prompt, n_gen;
+    double load_ms, ttft_ms, prefill_tps, gen_tps;
+    size_t rss_bytes, peak_rss_bytes;
 } PerfStats;
 
-// Inference Context
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
 typedef struct {
-    HANDLE hFile;
-    HANDLE hMapping;
-    void* pMappedData;
-    uint64_t fileSize;
+    llm_mmap    map;
+    GGUFKV      kv[MAX_KV_PAIRS];
+    int         n_kv;
+    GGUFTensor  tensors[MAX_TENSORS];
+    int         n_tensors;
+    int         tensor_hash[TENSOR_HASH];
 
-    Config config;
-    GGUFTensor tensors[MAX_TENSORS];
-    int n_tensors;
+    Config      config;
     TransformerWeights weights;
-    RunState state;
-    Tokenizer tokenizer;
-    Sampler sampler;
-    PerfStats stats;
+    RunState    state;
+    Tokenizer   tok;
+    Sampler     sampler;
+    PerfStats   stats;
+    llm_pool    pool;
+    int         n_threads;
+
+    uint64_t    model_bytes;
+    const char* chat_template;
+    uint32_t    chat_template_len;
+    int         kv_pos;          // current KV cache fill level
 } InferenceEngine;
 
-// API Declarations
-bool engine_init(InferenceEngine* eng, const wchar_t* model_path, int max_seq_len);
-void engine_free(InferenceEngine* eng);
-void engine_forward(InferenceEngine* eng, int token, int pos);
-int  engine_sample(InferenceEngine* eng, const int* last_tokens, int n_last);
-void tokenizer_init(Tokenizer* tok, int vocab_size);
-void tokenizer_free(Tokenizer* tok);
-int  tokenizer_encode(const Tokenizer* tok, const char* text, int* tokens, int max_tokens, bool add_bos);
-const char* tokenizer_decode(const Tokenizer* tok, int token);
-void sampler_init(Sampler* s, int vocab_size, float temp, float top_p, uint64_t seed);
-void stats_start(PerfStats* s);
-void stats_mark_first_token(PerfStats* s);
-void stats_end(PerfStats* s);
-void stats_print(const PerfStats* s);
+// ---- profiling (opt-in, zero cost when off) --------------------------------
+enum { LLM_PROF_QKV, LLM_PROF_ATTN, LLM_PROF_PROJ, LLM_PROF_FFN, LLM_PROF_FFND,
+       LLM_PROF_LMHEAD, LLM_PROF_QUANT, LLM_PROF_NORM, LLM_PROF_OTHER, LLM_PROF_COUNT };
+extern bool   llm_profile_enabled;
+extern double llm_prof_ms[LLM_PROF_COUNT];
+extern size_t llm_prof_bytes[LLM_PROF_COUNT];
+extern long   llm_prof_calls[LLM_PROF_COUNT];
+const char*   llm_prof_name(int slot);
+void          llm_prof_reset(void);
+
+// ---- lifecycle -------------------------------------------------------------
+bool  engine_load(InferenceEngine* e, const char* path, int ctx_len, int threads,
+                  bool kv_f16, const char* isa_override, bool verbose);
+void  engine_free(InferenceEngine* e);
+
+// ---- inference -------------------------------------------------------------
+// Runs `n` tokens starting at position `pos`. Logits for the LAST token only
+// are written to state.logits (that is all sampling needs).
+void  engine_forward_batch(InferenceEngine* e, const int* tokens, int n, int pos);
+static inline void engine_forward(InferenceEngine* e, int token, int pos) {
+    engine_forward_batch(e, &token, 1, pos);
+}
+
+// ---- tokenizer -------------------------------------------------------------
+int   tokenizer_encode(const Tokenizer* t, const char* text, int* out, int max_out, bool add_special);
+int   tokenizer_decode_piece(const Tokenizer* t, int token, char* buf, int buf_size);
+bool  tokenizer_is_eog(const Tokenizer* t, int token);
+
+// ---- small helpers shared with the CLI -------------------------------------
+const void* memmem_portable(const void* hay, size_t hn, const void* needle, size_t nn);
+bool        tok_has(const Tokenizer* t, const char* z);
+const char* human_bytes_public(uint64_t bytes, char* buf, size_t n);
+
+// ---- sampling --------------------------------------------------------------
+void  sampler_defaults(Sampler* s);
+int   sampler_sample(Sampler* s, float* logits, int n_vocab, const int* history, int n_hist);
 
 #endif // INFER_ENGINE_H

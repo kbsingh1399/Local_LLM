@@ -24,7 +24,19 @@ if sys.platform == "win32":
 
 PORT = 8999
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ENGINE_EXE = os.path.join(BASE_DIR, "infer_engine.exe")
+# the engine binary: infer_engine.exe on Windows, build/infer_engine elsewhere
+def _find_engine():
+    names = ["infer_engine.exe", "infer_engine",
+             os.path.join("build", "infer_engine"),
+             os.path.join("build", "infer_engine.exe")]
+    for n in names:
+        p = os.path.join(BASE_DIR, n)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(BASE_DIR, "infer_engine.exe")
+
+
+ENGINE_EXE = _find_engine()
 
 # Download task state
 download_state = {
@@ -180,7 +192,8 @@ class LLMServerHandler(BaseHTTPRequestHandler):
                 "--temp", temp,
                 "--top-p", top_p,
                 "--repeat-penalty", repeat_penalty,
-                "-n", max_tokens
+                "-n", max_tokens,
+                "--json"        # newline-delimited JSON stream
             ]
 
             if raw_mode:
@@ -208,50 +221,36 @@ class LLMServerHandler(BaseHTTPRequestHandler):
                     cwd=BASE_DIR
                 )
 
-                in_assistant_response = False
-                in_stats = False
-                stats_lines = []
-
+                # The engine emits one JSON object per line:
+                #   {"t":"<token text>"}          for every generated token
+                #   {"done":true,"stats":{...}}   once, at the end
+                stats_obj = {}
                 for line in iter(proc.stdout.readline, ''):
                     if not line:
                         break
-
-                    if "Assistant> " in line:
-                        in_assistant_response = True
-                        token_part = line.split("Assistant> ", 1)[1]
-                        if token_part:
-                            payload = json.dumps({"token": token_part})
-                            self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
-                            self.wfile.flush()
+                    line = line.strip()
+                    if not line or line[0] != "{":
                         continue
-
-                    if in_assistant_response:
-                        if "------------------------------------------------------------" in line or "Performance Telemetry" in line:
-                            in_assistant_response = False
-                            in_stats = True
-                            continue
-
-                        payload = json.dumps({"token": line})
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if "t" in obj:
+                        payload = json.dumps({"token": obj["t"]})
                         self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                         self.wfile.flush()
-                    elif in_stats:
-                        stats_lines.append(line)
+                    elif obj.get("done"):
+                        raw = obj.get("stats", {})
+                        stats_obj = {
+                            "prompt_speed": f"{raw.get('prompt_speed', 0):.2f} tok/s",
+                            "gen_speed":    f"{raw.get('gen_speed', 0):.2f} tok/s",
+                            "ttft":         f"{raw.get('ttft_ms', 0):.2f} ms",
+                            "peak_ram":     f"{raw.get('peak_ram_mb', 0):.2f} MB",
+                            "isa":          raw.get("isa", ""),
+                            "threads":      raw.get("threads", 0),
+                        }
 
                 proc.wait()
-
-                # Parse Telemetry Stats
-                stats_obj = {}
-                for sl in stats_lines:
-                    if "Prompt Tokens Evaluated" in sl:
-                        stats_obj["prompt_speed"] = sl.split(":")[1].strip()
-                    elif "Prompt Evaluation Speed" in sl:
-                        stats_obj["prompt_speed"] = sl.split(":")[1].strip()
-                    elif "Generation Speed" in sl:
-                        stats_obj["gen_speed"] = sl.split(":")[1].strip()
-                    elif "Time to First Token" in sl:
-                        stats_obj["ttft"] = sl.split(":")[1].strip()
-                    elif "Peak Working Set" in sl:
-                        stats_obj["peak_ram"] = sl.split(":")[1].strip()
 
                 payload = json.dumps({"done": True, "stats": stats_obj})
                 self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
