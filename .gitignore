@@ -1,0 +1,25 @@
+# Model weights (large binaries)
+*.gguf
+*.bin
+*.pt
+*.safetensors
+
+# Binaries and compiled objects
+*.exe
+*.obj
+*.o
+*.lib
+*.exp
+*.dll
+*.so
+*.dylib
+
+# Python artifacts
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs and scratch
+*.log
+scratch/
+test_output.txt
