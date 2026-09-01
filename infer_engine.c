@@ -1151,8 +1151,9 @@ bool engine_load(InferenceEngine* e, const char* path, int ctx_len, int threads,
         strstr(c->arch, "stablelm") || strstr(c->arch, "gemma") || strstr(c->arch, "olmo"))
         c->rope_type = ROPE_NEOX;
 
-    c->seq_len = ctx_len > 0 ? ctx_len : c->train_ctx;
-    if (c->seq_len > c->train_ctx) c->seq_len = c->train_ctx;
+    int default_ctx = (c->train_ctx > 0 && c->train_ctx < 4096) ? c->train_ctx : 4096;
+    c->seq_len = ctx_len > 0 ? ctx_len : default_ctx;
+    if (c->seq_len > c->train_ctx && c->train_ctx > 0) c->seq_len = c->train_ctx;
     if (c->seq_len < 16) c->seq_len = 16;
 
     if (c->dim <= 0 || c->n_layers <= 0 || c->n_heads <= 0 || c->head_dim <= 0) {

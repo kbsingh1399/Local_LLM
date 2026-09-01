@@ -113,6 +113,35 @@ def download_file(url, destination_path, chunk_size=1024*1024):
     print(f"\n[*] Connecting to: {url}")
     print(f"[*] Target File:   {destination_path}")
 
+    temp_path = destination_path + ".part"
+
+    # Use native curl if available for bulletproof resume and HTTP/2 speed
+    import shutil
+    import subprocess
+    curl_bin = shutil.which("curl") or (os.path.exists(r"C:\Windows\System32\curl.exe") and r"C:\Windows\System32\curl.exe")
+    if curl_bin:
+        print("[*] Using native high-speed curl with auto-resume (-C -)...")
+        cmd = [
+            curl_bin,
+            "-L",
+            "--retry", "20",
+            "--retry-delay", "3",
+            "--retry-connrefused",
+            "-C", "-",
+            "-o", temp_path,
+            url
+        ]
+        ret = subprocess.run(cmd).returncode
+        if ret == 0 and os.path.exists(temp_path):
+            if os.path.exists(destination_path):
+                os.remove(destination_path)
+            os.rename(temp_path, destination_path)
+            print(f"\n[+] Saved model to: {os.path.abspath(destination_path)}")
+            print(f"[+] Verified File Size: {format_bytes(os.path.getsize(destination_path))}")
+            return True
+        elif ret != 0:
+            print(f"\n[!] curl exited with code {ret}, falling back to Python urllib...")
+
     # Handle SSL context
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -125,9 +154,7 @@ def download_file(url, destination_path, chunk_size=1024*1024):
         }
     )
 
-    temp_path = destination_path + ".part"
     existing_bytes = 0
-
     if os.path.exists(temp_path):
         existing_bytes = os.path.getsize(temp_path)
         if existing_bytes > 0:
