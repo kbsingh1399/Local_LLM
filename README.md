@@ -72,8 +72,8 @@ Measured on a 2-thread, 3.9 GB VM (weaker than the target laptops):
 
 | | scalar C | **this engine** |
 |---|---|---|
-| Qwen2.5-0.5B Q4_K_M decode | 5.97 tok/s | **35.4 tok/s** |
-| Qwen2.5-0.5B Q4_K_M prefill | 11.0 tok/s | **72.8 tok/s** |
+| Qwen2.5-0.5B Q4_K_M decode | 5.93 tok/s | **34.4 tok/s** |
+| Qwen2.5-0.5B Q4_K_M prefill | 10.9 tok/s | **70.7 tok/s** |
 
 Full tables, profiler output and the before/after comparison: **[BENCHMARKS.md](BENCHMARKS.md)**.
 
