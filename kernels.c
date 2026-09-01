@@ -33,28 +33,28 @@ void llm_kernels_init(const char* isa_override) {
 
     strcpy(g_available, "generic");
 #ifdef LLM_BUILD_NEON
-    strcat(g_available, ", neon");
+    if (cpu.neon) strcat(g_available, ", neon");
 #endif
 #ifdef LLM_BUILD_AVX2
-    strcat(g_available, ", avx2");
+    if (cpu.avx2 && cpu.fma && cpu.f16c) strcat(g_available, ", avx2");
 #endif
 #ifdef LLM_BUILD_AVX512
-    strcat(g_available, ", avx512vnni");
+    if (cpu.avx512f && cpu.avx512bw && cpu.avx512vl && cpu.avx512vnni) strcat(g_available, ", avx512vnni");
 #endif
 
     // Explicit override (used by --isa and by the benchmark harness)
     if (isa_override && *isa_override) {
         if (strcmp(isa_override, "generic") == 0) { LLMK = get_table_generic(); return; }
 #ifdef LLM_BUILD_NEON
-        if (strcmp(isa_override, "neon") == 0)    { LLMK = get_table_neon();    return; }
+        if (strcmp(isa_override, "neon") == 0 && cpu.neon) { LLMK = get_table_neon(); return; }
 #endif
 #ifdef LLM_BUILD_AVX2
-        if (strcmp(isa_override, "avx2") == 0)    { LLMK = get_table_avx2();    return; }
+        if (strcmp(isa_override, "avx2") == 0 && (cpu.avx2 && cpu.fma && cpu.f16c)) { LLMK = get_table_avx2(); return; }
 #endif
 #ifdef LLM_BUILD_AVX512
-        if (strcmp(isa_override, "avx512") == 0)  { LLMK = get_table_avx512();  return; }
+        if (strcmp(isa_override, "avx512") == 0 && (cpu.avx512f && cpu.avx512bw && cpu.avx512vl && cpu.avx512vnni)) { LLMK = get_table_avx512(); return; }
 #endif
-        fprintf(stderr, "[!] ISA '%s' not built in; available: %s\n", isa_override, g_available);
+        fprintf(stderr, "[!] ISA '%s' requested but not supported by CPU or not built in; available on this CPU: %s\n", isa_override, g_available);
     }
 
 #ifdef LLM_BUILD_AVX512
