@@ -102,6 +102,12 @@ static LLM_INLINE __m256i KN(mask_from_bits32)(const uint8_t* p) {
     return _mm256_cmpeq_epi8(bytes, _mm256_set1_epi64x(-1));
 }
 
+// dot product of 16 int16 lanes - used for the "minimum" correction term of
+// Q2_K/Q4_K/Q5_K, which is otherwise a scalar loop as expensive as the kernel.
+static LLM_INLINE int KN(dot16_i16)(const __m256i a, const __m256i b) {
+    return KN(hsum_epi32)(_mm256_madd_epi16(a, b));
+}
+
 // acc32 += scale * (unsigned q . signed y)   over 32 int8 lanes
 static LLM_INLINE __m256i KN(acc_su)(__m256i acc, __m256i qu, __m256i yi, int scale) {
     const __m256i p16 = _mm256_maddubs_epi16(qu, yi);           // |p| <= 15*127*2
@@ -469,6 +475,8 @@ static float KN(vec_dot_q4_K)(int n, const void* LLM_RESTRICT vx, const void* LL
         KN(unpack_k_scales)(x[i].scales, sc, mn);
         const uint8_t* q  = x[i].qs;
         const int8_t*  yq = y[i].qs;
+        // 8 scalar terms: measurably faster here than the SIMD equivalent,
+        // because it overlaps with the vector unpacking of the next block
         int32_t imin = 0;
         for (int g = 0; g < 8; g++)
             imin += (int)mn[g] * ((int)y[i].bsums[2*g] + y[i].bsums[2*g + 1]);
@@ -508,6 +516,8 @@ static float KN(vec_dot_q5_K)(int n, const void* LLM_RESTRICT vx, const void* LL
         const uint8_t* q  = x[i].qs;
         const uint8_t* qh = x[i].qh;
         const int8_t*  yq = y[i].qs;
+        // 8 scalar terms: measurably faster here than the SIMD equivalent,
+        // because it overlaps with the vector unpacking of the next block
         int32_t imin = 0;
         for (int g = 0; g < 8; g++)
             imin += (int)mn[g] * ((int)y[i].bsums[2*g] + y[i].bsums[2*g + 1]);
@@ -622,6 +632,8 @@ static float KN(vec_dot_q3_K)(int n, const void* LLM_RESTRICT vx, const void* LL
         const int8_t*  yq = y[i].qs;
         int32_t isum = 0;
 #if defined(LLM_HAVE_AVX2)
+        // (an unsigned +4 bias variant that drops the two sign_epi8 ops was
+        //  tried and measured slower on AVX-512, so the signed form stays)
         const __m256i m3  = _mm256_set1_epi8(3);
         const __m256i v4  = _mm256_set1_epi8(4);
         const __m256i hmv = _mm256_loadu_si256((const __m256i*)hm);
@@ -674,8 +686,17 @@ static float KN(vec_dot_q2_K)(int n, const void* LLM_RESTRICT vx, const void* LL
         const uint8_t* q  = x[i].qs;
         const int8_t*  yq = y[i].qs;
         int32_t isum = 0, imin = 0;
+#if defined(LLM_HAVE_AVX2)
+        {   // mins = high nibble of each of the 16 scale bytes
+            const __m128i sc8  = _mm_loadu_si128((const __m128i*)x[i].scales);
+            const __m256i mins = _mm256_cvtepu8_epi16(
+                _mm_and_si128(_mm_srli_epi16(sc8, 4), _mm_set1_epi8(0x0F)));
+            imin = KN(dot16_i16)(mins, _mm256_loadu_si256((const __m256i*)y[i].bsums));
+        }
+#else
         for (int g = 0; g < 16; g++)
             imin += (int)(x[i].scales[g] >> 4) * (int)y[i].bsums[g];
+#endif
 #if defined(LLM_HAVE_AVX2)
         const __m256i m3 = _mm256_set1_epi8(3);
         __m256i acc = _mm256_setzero_si256();

@@ -31,21 +31,23 @@ in the model exactly once.
 
 | type | scalar C | AVX2 | AVX-512+VNNI | speedup |
 |---|---|---|---|---|
-| Q4_0 | 1.07 | 7.65 | **8.64** | 8.1× |
-| Q4_1 | 1.17 | 7.28 | **7.91** | 6.8× |
-| Q5_0 | 0.64 | 7.43 | **7.85** | 12.3× |
-| Q5_1 | 1.00 | 7.05 | **7.68** | 7.7× |
-| Q8_0 | 4.61 | 19.15 | **21.30** | 4.6× |
-| Q2_K | 0.55 | 3.25 | **3.40** | 6.1× |
-| Q3_K | 0.92 | 4.82 | **5.96** | 6.5× |
-| Q4_K | 2.79 | 10.99 | **11.40** | 4.1× |
-| Q5_K | 2.76 | 9.44 | **10.44** | 3.8× |
-| Q6_K | 2.11 | 10.90 | **13.12** | 6.2× |
-| IQ4_NL | 1.10 | 7.65 | **8.30** | 7.6× |
-| F16 | 1.29 | 26.44 | **26.71** | 20.7× |
-| BF16 | 1.65 | 26.19 | **26.38** | 16.0× |
+| Q4_0 | 1.14 | 7.74 | **8.65** | 7.6× |
+| Q4_1 | 1.17 | 7.52 | **7.82** | 6.7× |
+| Q5_0 | 0.67 | 7.41 | **7.92** | 11.9× |
+| Q5_1 | 1.01 | 7.27 | **7.99** | 7.9× |
+| Q8_0 | 4.59 | 20.27 | **22.84** | 5.0× |
+| Q2_K | 0.56 | 5.80 | **5.79** | 10.4× |
+| Q3_K | 0.94 | 5.26 | **6.07** | 6.4× |
+| Q4_K | 2.78 | 10.57 | **11.27** | 4.1× |
+| Q5_K | 2.78 | 9.42 | **10.56** | 3.8× |
+| Q6_K | 2.14 | 11.22 | **13.32** | 6.2× |
+| IQ4_NL | 1.15 | 7.71 | **8.57** | 7.5× |
+| F16 | 1.30 | 26.90 | **26.94** | 20.7× |
+| BF16 | 1.67 | 25.82 | **26.28** | 15.8× |
 
-Q4_K and Q6_K (the two formats in a `Q4_K_M` file) exceed this machine's
+Vectorizing the Q2_K minimum-correction term (a 16-iteration scalar loop that
+cost as much as the kernel itself) took it from 3.25 to 5.80 GB/s. Q4_K and Q6_K
+(the two formats in a `Q4_K_M` file) exceed this machine's
 **9.9 GB/s** memory bandwidth on a single core, i.e. the kernels are no longer
 the bottleneck — RAM is. That is the goal.
 
@@ -55,9 +57,9 @@ Qwen2.5-0.5B Q4_K_M, 2 threads, identical binary, `--isa` forcing each path:
 
 | ISA path | prefill tok/s | decode tok/s |
 |---|---|---|
-| `--isa generic` (portable C) | 11.03 | 5.97 |
-| `--isa avx2` | 65.84 | 33.81 |
-| `--isa avx512` | **72.82** | **35.36** |
+| `--isa generic` (portable C) | 10.92 | 5.93 |
+| `--isa avx2` | 66.56 | 32.58 |
+| `--isa avx512` | **70.71** | **34.36** |
 
 **5.9× faster decoding, 6.6× faster prompt processing** from the SIMD kernels
 alone. The same binary picks the best path at runtime via CPUID.
@@ -68,11 +70,11 @@ alone. The same binary picks the best path at runtime via CPUID.
 
 | model | file size | prefill tok/s | decode tok/s | TTFT (64 tok) | RSS |
 |---|---|---|---|---|---|
-| Qwen2.5-0.5B Q4_0 | 341 MB | 64.7 | **38.3** | 989 ms | 298 MB |
-| Qwen2.5-0.5B Q4_K_M | 384 MB | 65.7 | **34.0** | 975 ms | 340 MB |
-| Qwen2.5-0.5B Q8_0 | 642 MB | 77.1 | **26.6** | 831 ms | 533 MB |
-| Llama-3.2-1B Q4_K_M | 942 MB | 32.5 | **15.9** | 1970 ms | 852 MB |
-| Qwen2.5-1.5B Q4_K_M | 1.1 GB | 24.0 | **13.0** | 2670 ms | 1035 MB |
+| Qwen2.5-0.5B Q4_0 | 341 MB | 67.7 | **39.0** | 945 ms | 298 MB |
+| Qwen2.5-0.5B Q4_K_M | 384 MB | 69.5 | **33.6** | 922 ms | 340 MB |
+| Qwen2.5-0.5B Q8_0 | 642 MB | 75.6 | **26.3** | 847 ms | 533 MB |
+| Llama-3.2-1B Q4_K_M | 942 MB | 32.7 | **15.9** | 1959 ms | 852 MB |
+| Qwen2.5-1.5B Q4_K_M | 1.1 GB | 25.4 | **13.7** | 2522 ms | 1035 MB |
 
 RSS never exceeds the model size: weights are read straight out of the mmap and
 are evictable page cache, not heap. A real laptop (4–8 cores, 25–50 GB/s RAM)
